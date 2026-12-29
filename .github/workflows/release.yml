@@ -1,0 +1,74 @@
+name: Release to ESOUI
+run-name: "${{ inputs.mode }}: ${{ inputs.addon }} ${{ inputs.tag }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      addon:
+        description: Addon repo
+        required: true
+        type: choice
+        # The only addons that can be released. Add a repo here to connect it.
+        options:
+          - eso-antiquity-curator
+      tag:
+        description: Version tag of its GitHub release, such as v1.0.0
+        required: true
+        type: string
+      mode:
+        description: test checks everything with ESOUI but publishes nothing
+        required: true
+        type: choice
+        default: test
+        options:
+          - test
+          - publish
+
+permissions:
+  contents: read
+
+concurrency:
+  group: esoui
+  cancel-in-progress: false
+
+jobs:
+  # Has no access to the token.
+  prepare:
+    name: Collect and check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Collect the release from the addon's repo
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          ADDON: ${{ inputs.addon }}
+          TAG: ${{ inputs.tag }}
+          MODE: ${{ inputs.mode }}
+        run: python3 release.py prepare --repo "$GITHUB_REPOSITORY_OWNER/$ADDON" --tag "$TAG" --mode "$MODE"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bundle
+          path: bundle/
+          if-no-files-found: error
+
+  # Waits for approval, then gets the token from the `esoui` environment.
+  publish:
+    name: Send to ESOUI
+    needs: prepare
+    runs-on: ubuntu-latest
+    environment: esoui
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: bundle
+          path: bundle/
+      - name: Send to ESOUI
+        env:
+          ESOUI_API_TOKEN: ${{ secrets.ESOUI_API_TOKEN }}
+          MODE: ${{ inputs.mode }}
+        run: python3 release.py publish --mode "$MODE"

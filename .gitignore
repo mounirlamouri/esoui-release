@@ -1,0 +1,10 @@
+# Secrets never belong here: the ESOUI token lives in the `esoui` environment.
+.env
+.env.*
+secrets.*
+*.key
+*.pem
+
+bundle/
+__pycache__/
+*.zip
