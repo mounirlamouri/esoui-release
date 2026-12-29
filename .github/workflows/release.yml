@@ -10,7 +10,10 @@ on:
         type: choice
         # The only addons that can be released. Add a repo here to connect it.
         options:
+          - eso-alchemy-trainer
           - eso-antiquity-curator
+          - eso-monster-coffer-helper
+          - eso-riding-trainer
       tag:
         description: Version tag of its GitHub release, such as v1.0.0
         required: true
