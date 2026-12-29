@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import html
+import http.client
 import io
 import json
 import os
@@ -29,7 +30,7 @@ from fnmatch import fnmatch
 from pathlib import Path, PurePosixPath
 
 GITHUB_API = "https://api.github.com"
-ESOUI_API = "https://api.esoui.com/addons"
+ESOUI_HOST = "api.esoui.com"
 USER_AGENT = "esoui-release"
 
 TAG_PATTERN = re.compile(r"v?(\d[A-Za-z0-9._-]*)")
@@ -48,13 +49,6 @@ class ReleaseError(Exception):
 # --- HTTP -------------------------------------------------------------------
 
 
-class NoRedirect(urllib.request.HTTPRedirectHandler):
-    """Refuse redirects, which would carry the token to wherever they point."""
-
-    def redirect_request(self, *args, **kwargs):
-        return None
-
-
 class DropCredentials(urllib.request.HTTPRedirectHandler):
     """Follow redirects without the GitHub token, which file storage has no need for."""
 
@@ -65,9 +59,9 @@ class DropCredentials(urllib.request.HTTPRedirectHandler):
         return request
 
 
-def fetch(url: str, headers: dict | None = None, data: bytes | None = None, redirects: bool = True) -> tuple[int, bytes]:
-    request = urllib.request.Request(url, data=data, headers={"User-Agent": USER_AGENT, **(headers or {})})
-    opener = urllib.request.build_opener(DropCredentials if redirects else NoRedirect)
+def fetch(url: str, headers: dict) -> tuple[int, bytes]:
+    request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, **headers})
+    opener = urllib.request.build_opener(DropCredentials)
     try:
         with opener.open(request, timeout=120) as response:
             return response.status, response.read()
@@ -310,8 +304,29 @@ def multipart(fields: dict[str, str], filename: str, data: bytes) -> tuple[bytes
     return b"".join(parts), f"multipart/form-data; boundary={boundary}"
 
 
+def esoui(path: str, token: str, body: bytes | None = None, content_type: str = "") -> tuple[int, bytes]:
+    """GET, or POST when there is a body.
+
+    Uses http.client because urllib rewrites the header's name to X-Api-Token,
+    and ESOUI documents it in lower case. It also never follows redirects,
+    which would carry the token to wherever they point.
+    """
+    headers = {"User-Agent": USER_AGENT, "Accept": "*/*", "x-api-token": token}
+    if body is not None:
+        headers["Content-Type"] = content_type
+    connection = http.client.HTTPSConnection(ESOUI_HOST, timeout=120)
+    try:
+        connection.request("GET" if body is None else "POST", f"/addons/{path}", body, headers)
+        response = connection.getresponse()
+        return response.status, response.read()
+    except (OSError, http.client.HTTPException) as error:
+        raise ReleaseError(f"could not reach {ESOUI_HOST}: {error}") from error
+    finally:
+        connection.close()
+
+
 def esoui_get(path: str, token: str):
-    status, body = fetch(f"{ESOUI_API}/{path}", {"x-api-token": token}, redirects=False)
+    status, body = esoui(path, token)
     reasons = {
         401: "the token's account is not an author of this addon",
         403: "the token is wrong or was deleted, or ESOUI has disabled the addon",
@@ -359,9 +374,7 @@ def publish(bundle: Path, mode: str, token: str) -> str:
     }
     body, content_type = multipart(fields, request["zip"], archive)
     for endpoint in ("updatetest", "update") if mode == "publish" else ("updatetest",):
-        status, reply = fetch(
-            f"{ESOUI_API}/{endpoint}", {"x-api-token": token, "Content-Type": content_type}, body, redirects=False
-        )
+        status, reply = esoui(endpoint, token, body, content_type)
         print(f"{endpoint}: {status} {reply[:1000].decode('utf-8', 'replace')}")
         if status != 202:
             raise ReleaseError(f"ESOUI refused the {endpoint} request with {status}")
@@ -397,6 +410,8 @@ def main() -> int:
             token = os.environ.get("ESOUI_API_TOKEN", "").strip()
             if not token:
                 raise ReleaseError("ESOUI_API_TOKEN is not set in the `esoui` environment")
+            if not re.fullmatch(r"[!#-&(-~]+", token):
+                raise ReleaseError("ESOUI_API_TOKEN holds spaces, quotes or line breaks; save only the token itself")
             summary = publish(args.bundle, args.mode, token)
     except ReleaseError as error:
         print(f"error: {error}", file=sys.stderr)

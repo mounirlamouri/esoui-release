@@ -1,10 +1,13 @@
 """Checks for release.py. GitHub and ESOUI are faked, so nothing goes online."""
 import contextlib
+import http.client
+import http.server
 import io
 import json
 import sys
 import tarfile
 import tempfile
+import threading
 import unittest
 import urllib.request
 import zipfile
@@ -88,22 +91,22 @@ class FlowTest(unittest.TestCase):
         self.tag_has_config = True
         self.update_status = 202
         self.posts = []
-        patcher = mock.patch.object(release, "fetch", self.fetch)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        for name in ("fetch", "esoui"):
+            patcher = mock.patch.object(release, name, getattr(self, name))
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
-    def fetch(self, url, headers=None, data=None, redirects=True):
-        headers = headers or {}
-        if url.startswith(release.ESOUI_API):
-            self.assertEqual(headers["x-api-token"], "secret")
-            self.assertFalse(redirects)
-            if data is not None:
-                self.posts.append((url.rsplit("/", 1)[1], data))
-                return self.update_status, b"reply"
-            if url.endswith("compatible.json"):
-                return 200, json.dumps(COMPATIBLE).encode()
-            return 200, json.dumps([{"id": "123", "title": self.title, "version": self.live}]).encode()
-        self.assertNotIn("x-api-token", headers)
+    def esoui(self, path, token, body=None, content_type=""):
+        self.assertEqual(token, "secret")
+        if body is not None:
+            self.posts.append((path, body))
+            return self.update_status, b"reply"
+        if path == "compatible.json":
+            return 200, json.dumps(COMPATIBLE).encode()
+        self.assertEqual(path, "details/123.json")
+        return 200, json.dumps([{"id": "123", "title": self.title, "version": self.live}]).encode()
+
+    def fetch(self, url, headers):
         if "/tarball/" in url:
             files = {"docs/page.txt": "Page", "docs/changelog-1.0.0.txt": "one", "docs/changelog-1.1.0.txt": "two"}
             if self.tag_has_config or url.endswith("HEAD"):
@@ -178,14 +181,39 @@ class FlowTest(unittest.TestCase):
             release.game_versions(["999999"], COMPATIBLE)
 
 
-class RedirectTest(unittest.TestCase):
-    def redirect(self, handler):
+class HttpTest(unittest.TestCase):
+    def test_github_token_does_not_follow_redirects(self):
         request = urllib.request.Request("https://api.github.com/a", headers={"Authorization": "Bearer x"})
-        return handler.redirect_request(request, None, 302, "Found", {}, "https://storage.example/b")
+        followed = release.DropCredentials().redirect_request(request, None, 302, "Found", {}, "https://storage.example/b")
+        self.assertFalse(followed.has_header("Authorization"))
 
-    def test_credentials_do_not_follow_redirects(self):
-        self.assertFalse(self.redirect(release.DropCredentials()).has_header("Authorization"))
-        self.assertIsNone(self.redirect(release.NoRedirect()))
+    def test_esoui_request_on_the_wire(self):
+        seen = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                seen.append((self.path, self.headers.items(), self.rfile.read(int(self.headers["Content-Length"]))))
+                self.send_response(302)
+                self.send_header("Location", "/elsewhere")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        self.addCleanup(server.server_close)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.shutdown)
+        with mock.patch.object(release, "ESOUI_HOST", f"127.0.0.1:{server.server_port}"), \
+                mock.patch.object(http.client, "HTTPSConnection", http.client.HTTPConnection):
+            status, _ = release.esoui("updatetest", "secret", b"data", "text/plain")
+        self.assertEqual(status, 302)
+        self.assertEqual(len(seen), 1)
+        path, headers, body = seen[0]
+        self.assertEqual((path, body), ("/addons/updatetest", b"data"))
+        self.assertIn(("x-api-token", "secret"), headers)  # As ESOUI documents it, case included.
 
 
 if __name__ == "__main__":
