@@ -1,5 +1,6 @@
 """Checks for release.py. GitHub and ESOUI are faked, so nothing goes online."""
 import contextlib
+import html
 import http.client
 import http.server
 import io
@@ -88,6 +89,7 @@ class FlowTest(unittest.TestCase):
         self.config = dict(CONFIG)
         self.title = "My Addon"
         self.live = "1.0.0"
+        self.page = "Page"
         self.tag_has_config = True
         self.update_status = 202
         self.posts = []
@@ -108,7 +110,7 @@ class FlowTest(unittest.TestCase):
 
     def fetch(self, url, headers):
         if "/tarball/" in url:
-            files = {"docs/page.txt": "Page", "docs/changelog-1.0.0.txt": "one", "docs/changelog-1.1.0.txt": "two"}
+            files = {"docs/page.txt": self.page, "docs/changelog-1.0.0.txt": "one", "docs/changelog-1.1.0.txt": "two"}
             if self.tag_has_config or url.endswith("HEAD"):
                 files["esoui.json"] = json.dumps(self.config)
             return 200, make_tarball(files)
@@ -134,6 +136,16 @@ class FlowTest(unittest.TestCase):
         for field in (b'name="id"\r\n\r\n123\r\n', b'name="compatible"\r\n\r\n12.0.0,12.1.0\r\n',
                       b'name="changelog"\r\n\r\ntwo\n\none\r\n', b'name="description"\r\n\r\nPage\r\n', make_zip()):
             self.assertIn(field, body)
+
+    def test_special_characters_are_sent_as_esoui_reads_them(self):
+        # Dash, accents and euro are in windows-1252; the arrow, Russian, Japanese and emoji are not.
+        self.page = "a \u2014 \xe9\xf1\xdf \u20ac, \u2192 \u0416 \u5b9d \U0001f389 & <b>"
+        self.assertIn("non-English", self.prepare())
+        self.publish()
+        sent = b"a \x97 \xe9\xf1\xdf \x80, &#8594; &#1046; &#23453; &#127881; & <b>"
+        for _, body in self.posts:
+            self.assertIn(b'name="description"\r\n\r\n' + sent + b"\r\n", body)
+        self.assertEqual(html.unescape(sent.decode("cp1252")), self.page)
 
     def test_test_mode_never_publishes(self):
         self.live = "1.1.0"

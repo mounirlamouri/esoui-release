@@ -291,10 +291,19 @@ def prepare(repo: str, tag: str, mode: str, out: Path) -> str:
 # --- publish ------------------------------------------------------------------
 
 
+def page_text(value: str) -> bytes:
+    """Encode text the way a browser does when it submits ESOUI's own form.
+
+    ESOUI reads the bytes as windows-1252, so UTF-8 would show up garbled.
+    Characters outside windows-1252 are stored as HTML codes, such as &#8594;.
+    """
+    return value.encode("cp1252", "xmlcharrefreplace")
+
+
 def multipart(fields: dict[str, str], filename: str, data: bytes) -> tuple[bytes, str]:
     boundary = uuid.uuid4().hex
     parts = [
-        f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode("utf-8")
+        f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n'.encode("utf-8") + page_text(value) + b"\r\n"
         for name, value in fields.items()
     ]
     parts.append(

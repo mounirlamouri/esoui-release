@@ -25,6 +25,9 @@ gh workflow run release.yml -R mounirlamouri/esoui-release -f addon=eso-antiquit
 
 `mode=test`, the default, stops after the test address and publishes nothing.
 
+Texts can hold any character. They are sent the way ESOUI's own form sends
+them: windows-1252, with HTML codes such as `&#8594;` for everything else.
+
 An addon's first upload still has to be made on ESOUI's website.
 
 ## Connect an addon
